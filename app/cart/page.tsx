@@ -1,160 +1,94 @@
+'use client'
+
 import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import Link from 'next/link'
+import Image from 'next/image'
+import { useRouter } from 'next/navigation'
 import Header from '@/components/layout/Header'
 import Footer from '@/components/layout/Footer'
-import blink from '@/blink/client'
 import { Button } from '@/components/ui/button'
 import { Minus, Plus, X } from 'lucide-react'
+import { products } from '@/scripts/placeholder-data'
+import { Input } from '@/components/ui/input'
 
 interface CartItem {
-  id?: string // db id
-  productId: string
-  title: string
-  price: string // TEXT
-  imageUrl?: string
+  id: string
+  name: string
+  price: number
+  image: string
   quantity: number
 }
 
+// Custom hook to manage cart state with localStorage
+const useCart = () => {
+  const [items, setItems] = useState<CartItem[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    // This code runs only on the client side
+    setLoading(true);
+    const storedCart = localStorage.getItem('cartItems');
+    if (storedCart && JSON.parse(storedCart).length > 0) {
+      setItems(JSON.parse(storedCart));
+    } else {
+      // Initialize with sample data if cart is empty
+      const sampleItems = products.slice(0, 3).map(p => ({
+        id: p.id,
+        name: p.name,
+        price: p.price,
+        image: p.imageUrl,
+        quantity: 1
+      }));
+      setItems(sampleItems);
+      localStorage.setItem('cartItems', JSON.stringify(sampleItems));
+    }
+    setLoading(false);
+  }, []);
+
+  const updateCart = (newItems: CartItem[]) => {
+    setItems(newItems);
+    localStorage.setItem('cartItems', JSON.stringify(newItems));
+  };
+
+  const updateQty = (id: string, delta: number) => {
+    const newItems = items.map(item => 
+      item.id === id ? { ...item, quantity: Math.max(1, item.quantity + delta) } : item
+    );
+    updateCart(newItems);
+  };
+
+  const removeItem = (id: string) => {
+    const newItems = items.filter(item => item.id !== id);
+    updateCart(newItems);
+  };
+
+  return { items, loading, updateQty, removeItem, updateCart };
+};
+
+
 export default function Cart() {
-  const [items, setItems] = useState<CartItem[]>([])
-  const [loading, setLoading] = useState(true)
-  const [promoCode, setPromoCode] = useState('')
-  const [appliedPromo, setAppliedPromo] = useState<{ code: string; type: 'percent'|'amount'; value: number }|null>(null)
-  const navigate = useNavigate()
+  const { items, loading, updateQty, removeItem, updateCart } = useCart();
+  const [promoCode, setPromoCode] = useState('');
+  const [appliedPromo, setAppliedPromo] = useState<{ code: string; discount: number } | null>(null);
+  const router = useRouter();
 
-  const loadCart = async () => {
-    setLoading(true)
-    try {
-      const me = await blink.auth.me().catch(()=>null)
-      if (!me?.id) {
-        const raw = localStorage.getItem('cartItems')
-        const local: CartItem[] = raw ? JSON.parse(raw) : []
-        setItems(local)
-      } else {
-        const carts = await blink.db.carts.list<{ id: string }>({ where: { userId: me.id }, limit: 1 })
-        if (!carts[0]) { setItems([]); return }
-        const cartId = carts[0].id
-        const dbItems = await blink.db.cartItems.list<CartItem>({ where: { cartId }, limit: 200 })
-        const mapped = dbItems.map(i => ({
-          id: (i as any).id,
-          productId: (i as any).productId,
-          title: (i as any).title,
-          price: (i as any).price,
-          imageUrl: (i as any).imageUrl,
-          quantity: Number((i as any).quantity || '0')
-        }))
-        setItems(mapped)
-      }
-    } finally {
-      setLoading(false)
-    }
-  }
+  const subtotal = useMemo(() => items.reduce((sum, it) => sum + it.price * it.quantity, 0), [items]);
+  const discountAmt = appliedPromo ? subtotal * (appliedPromo.discount / 100) : 0;
+  const total = subtotal - discountAmt;
 
-  // Sync guest cart to user cart on login
-  useEffect(() => {
-    const unsub = blink.auth.onAuthStateChanged(async (state) => {
-      if (state.user?.id) {
-        const raw = localStorage.getItem('cartItems')
-        const local: CartItem[] = raw ? JSON.parse(raw) : []
-        if (local.length) {
-          // ensure cart exists
-          const carts = await blink.db.carts.list<{ id: string }>({ where: { userId: state.user.id }, limit: 1 })
-          const cartId = carts[0]?.id || `cart_${Date.now()}`
-          if (!carts[0]) await blink.db.carts.create({ id: cartId, userId: state.user.id, createdAt: String(Date.now()) })
-          // upsert items
-          for (const it of local) {
-            const existing = await blink.db.cartItems.list<{ id: string; quantity: string }>({ where: { cartId, productId: it.productId }, limit: 1 })
-            if (existing[0]) {
-              const qty = Number(existing[0].quantity||'0') + it.quantity
-              await blink.db.cartItems.update(existing[0].id, { quantity: String(qty) })
-            } else {
-              await blink.db.cartItems.create({
-                id: `ci_${Date.now()}_${Math.random().toString(36).slice(2,8)}`,
-                cartId,
-                productId: it.productId,
-                title: it.title,
-                price: it.price,
-                imageUrl: it.imageUrl||'',
-                quantity: String(it.quantity)
-              })
-            }
-          }
-          localStorage.removeItem('cartItems')
-          await loadCart()
-        }
-      }
-    })
-    return unsub
-  }, [])
-
-  useEffect(() => { loadCart() }, [])
-
-  const saveGuest = (next: CartItem[]) => {
-    localStorage.setItem('cartItems', JSON.stringify(next))
-    setItems(next)
-  }
-
-  const updateQty = async (index: number, delta: number) => {
-    const me = await blink.auth.me().catch(()=>null)
-    const next = [...items]
-    const target = next[index]
-    const newQty = Math.max(1, target.quantity + delta)
-    target.quantity = newQty
-
-    if (!me?.id) {
-      saveGuest(next)
+  const applyCode = () => {
+    if (promoCode.toUpperCase() === 'SALE50') {
+      setAppliedPromo({ code: 'SALE50', discount: 50 });
     } else {
-      if (target.id) await blink.db.cartItems.update(target.id, { quantity: String(newQty) })
-      setItems(next)
+      alert('Invalid promo code');
+      setPromoCode('');
     }
-  }
-
-  const removeItem = async (index: number) => {
-    const me = await blink.auth.me().catch(()=>null)
-    const next = [...items]
-    const [removed] = next.splice(index, 1)
-    if (!me?.id) {
-      saveGuest(next)
-    } else {
-      if (removed?.id) await blink.db.cartItems.delete(removed.id)
-      setItems(next)
-    }
-  }
-
-  const subtotal = useMemo(() => items.reduce((sum, it) => sum + Number(it.price||'0') * it.quantity, 0), [items])
-  const discountAmt = useMemo(() => {
-    if (!appliedPromo) return 0
-    return appliedPromo.type === 'percent' ? subtotal * (appliedPromo.value/100) : appliedPromo.value
-  }, [appliedPromo, subtotal])
-  const total = Math.max(0, subtotal - discountAmt)
-
-  const applyCode = async () => {
-    if (!promoCode.trim()) return
-    const promos = await blink.db.promotions.list<{ code: string; discountType: string; discountValue: string; isActive: string }>({
-      where: { code: promoCode.trim() }, limit: 1
-    })
-    const p = promos[0]
-    if (p && Number((p as any).isActive || '0') > 0) {
-      const type = ((p as any).discountType || 'percent') as 'percent'|'amount'
-      const value = Number((p as any).discountValue || '0')
-      setAppliedPromo({ code: (p as any).code, type, value })
-      localStorage.setItem('appliedPromo', JSON.stringify({ code: (p as any).code, type, value }))
-    } else {
-      setAppliedPromo(null)
-      localStorage.removeItem('appliedPromo')
-      alert('Invalid or inactive code')
-    }
-  }
-
-  useEffect(() => {
-    const raw = localStorage.getItem('appliedPromo')
-    if (raw) setAppliedPromo(JSON.parse(raw))
-  }, [])
+  };
 
   const proceedToCheckout = () => {
-    if (items.length === 0) return
-    navigate('/checkout')
-  }
+    if (items.length === 0) return;
+    router.push('/checkout');
+  };
 
   return (
     <div className="min-h-screen bg-white">
@@ -169,7 +103,6 @@ export default function Cart() {
           <div className="py-20 text-center text-gray-500">Your cart is empty.</div>
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-8">
-            {/* Cart table */}
             <div className="overflow-x-auto border rounded-lg">
               <table className="min-w-full text-sm">
                 <thead className="bg-gray-50">
@@ -178,31 +111,31 @@ export default function Cart() {
                     <th className="text-left p-4">Price</th>
                     <th className="text-left p-4">Quantity</th>
                     <th className="text-left p-4">Total</th>
-                    <th className="p-4"></th>
+                    <th className="p-4" aria-label="Remove item"></th>
                   </tr>
                 </thead>
                 <tbody>
-                  {items.map((it, idx) => (
-                    <tr key={idx} className="border-t">
+                  {items.map((it) => (
+                    <tr key={it.id} className="border-t">
                       <td className="p-4">
                         <div className="flex items-center gap-4">
-                          <div className="w-16 h-16 bg-gray-100 rounded overflow-hidden">
-                            {it.imageUrl && <img src={it.imageUrl} alt={it.title} className="w-full h-full object-cover" />}
+                          <div className="w-16 h-16 bg-gray-100 rounded overflow-hidden relative">
+                            <Image src={it.image} alt={it.name} fill className="object-cover" />
                           </div>
-                          <div className="font-medium">{it.title}</div>
+                          <div className="font-medium">{it.name}</div>
                         </div>
                       </td>
-                      <td className="p-4">${Number(it.price||'0').toFixed(2)}</td>
+                      <td className="p-4">${it.price.toFixed(2)}</td>
                       <td className="p-4">
                         <div className="inline-flex items-center border rounded">
-                          <button onClick={() => updateQty(idx, -1)} className="px-3 py-2 hover:bg-gray-100"><Minus className="w-4 h-4"/></button>
+                          <button onClick={() => updateQty(it.id, -1)} className="px-3 py-2 hover:bg-gray-100" aria-label="Decrease quantity"><Minus className="w-4 h-4"/></button>
                           <span className="px-5 border-x py-2">{it.quantity}</span>
-                          <button onClick={() => updateQty(idx, 1)} className="px-3 py-2 hover:bg-gray-100"><Plus className="w-4 h-4"/></button>
+                          <button onClick={() => updateQty(it.id, 1)} className="px-3 py-2 hover:bg-gray-100" aria-label="Increase quantity"><Plus className="w-4 h-4"/></button>
                         </div>
                       </td>
-                      <td className="p-4 font-semibold">${(Number(it.price||'0')*it.quantity).toFixed(2)}</td>
+                      <td className="p-4 font-semibold">${(it.price * it.quantity).toFixed(2)}</td>
                       <td className="p-4 text-right">
-                        <button onClick={() => removeItem(idx)} className="text-gray-500 hover:text-red-600"><X className="w-5 h-5"/></button>
+                        <button onClick={() => removeItem(it.id)} className="text-gray-500 hover:text-red-600" aria-label={`Remove ${it.name}`}><X className="w-5 h-5"/></button>
                       </td>
                     </tr>
                   ))}
@@ -210,22 +143,22 @@ export default function Cart() {
               </table>
 
               <div className="flex flex-wrap items-center justify-between gap-3 p-4">
-                <Link to="/shop" className="text-sm underline">CONTINUE SHOPPING</Link>
-                <Button variant="outline" className="text-sm">UPDATE CART</Button>
+                <Link href="/shop" className="text-sm underline">CONTINUE SHOPPING</Link>
+                <Button variant="outline" className="text-sm" onClick={() => updateCart(items)}>UPDATE CART</Button>
               </div>
             </div>
 
-            {/* Summary */}
             <aside className="space-y-4">
               <div className="border rounded-lg p-4">
                 <h3 className="font-bold mb-2">DISCOUNT CODES</h3>
                 <p className="text-sm text-gray-600 mb-3">Enter your coupon code if you have one</p>
-                <div className="flex gap-2">
-                  <input value={promoCode} onChange={(e)=>setPromoCode(e.target.value)} placeholder="Coupon code" className="flex-1 border rounded px-3 py-2 text-sm" />
-                  <Button onClick={applyCode} className="bg-black hover:bg-gray-800 text-white">Apply</Button>
-                </div>
+                <form onSubmit={(e: React.FormEvent) => { e.preventDefault(); applyCode(); }} className="flex gap-2">
+                  <label htmlFor="promo-code" className="sr-only">Coupon code</label>
+                  <Input id="promo-code" value={promoCode} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setPromoCode(e.target.value)} placeholder="Coupon code" className="flex-1" />
+                  <Button type="submit" className="bg-black hover:bg-gray-800 text-white">Apply</Button>
+                </form>
                 {appliedPromo && (
-                  <p className="text-xs text-green-600 mt-2">Applied {appliedPromo.code} ({appliedPromo.type==='percent'?appliedPromo.value+'%':'-$'+appliedPromo.value})</p>
+                  <p className="text-xs text-green-600 mt-2">Applied {appliedPromo.code} ({appliedPromo.discount}%)</p>
                 )}
               </div>
 
@@ -245,3 +178,4 @@ export default function Cart() {
     </div>
   )
 }
+

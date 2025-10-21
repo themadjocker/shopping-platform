@@ -1,230 +1,182 @@
-import { useEffect, useMemo, useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
-import Header from '@/components/layout/Header'
-import Footer from '@/components/layout/Footer'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
-import { Heart, ShoppingCart, X } from 'lucide-react'
-import blink from '@/blink/client'
-import { products as placeholderProducts } from '@/lib/placeholder-data'
+'use client'
 
-interface Product {
-  id: string
-  title: string
-  price: string // stored as TEXT in DB
-  category?: string
-  imageUrl?: string
-  createdAt?: string
-}
+import { useMemo, Suspense } from 'react';
+import Link from 'next/link';
+import Image from 'next/image';
+import { useSearchParams, useRouter, usePathname } from 'next/navigation';
+import { Heart, ShoppingCart, Star, ChevronDown, ListFilter } from 'lucide-react';
+import Header from '@/components/layout/Header';
+import Footer from '@/components/layout/Footer';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { products as placeholderProducts, categories as placeholderCategories } from '@/scripts/placeholder-data';
+import { ProductCardType } from '@/lib/types';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from "@/components/ui/breadcrumb"
+import { Slider } from "@/components/ui/slider";
 
-const categories = [
-  { key: 'women', label: "Women's" },
-  { key: 'men', label: "Men's" },
-  { key: 'accessories', label: 'Accessories' },
-  { key: 'shoes', label: 'Shoes' },
-]
+type SortOption = 'default' | 'price-asc' | 'price-desc' | 'name-asc' | 'name-desc';
 
-const sortOptions = [
-  { key: 'popularity', label: 'Popularity' },
-  { key: 'newest', label: 'Newest' },
-  { key: 'price_asc', label: 'Price: Low to High' },
-  { key: 'price_desc', label: 'Price: High to Low' },
-]
+// --- Main Shop Logic Component ---
+function ShopPageContent() {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
 
-export default function Shop() {
-  const [searchParams, setSearchParams] = useSearchParams()
-  const [products, setProducts] = useState<Product[]>([])
-  const [loading, setLoading] = useState(false)
+  // State derived from URL for shareability and SSR
+  const activeCategory = searchParams.get('category');
+  const sortOption = (searchParams.get('sort') as SortOption) || 'default';
+  const maxPrice = Number(searchParams.get('price')) || 1000;
+  const products: ProductCardType[] = placeholderProducts as ProductCardType[];
+  const categories = placeholderCategories;
 
-  const activeCategory = searchParams.get('category') || ''
-  const activeSort = searchParams.get('sort') || 'popularity'
 
-  useEffect(() => {
-    setLoading(true)
-    try {
-      const base: Product[] = placeholderProducts.map((p: any, idx: number) => ({
-        id: p.id,
-        title: p.name,
-        price: String(p.price),
-        category: p.category,
-        imageUrl: p.image_url,
-        createdAt: String(Date.now() - idx * 100000),
-      }))
+  const filteredAndSortedProducts = useMemo(() => {
+    let filtered = products;
 
-      let result = activeCategory ? base.filter((b) => b.category === activeCategory) : base
-
-      if (activeSort === 'price_asc' || activeSort === 'price_desc') {
-        result = [...result].sort((a, b) => {
-          const pa = Number(a.price || '0')
-          const pb = Number(b.price || '0')
-          return activeSort === 'price_asc' ? pa - pb : pb - pa
-        })
-      } else if (activeSort === 'newest') {
-        result = [...result].sort((a, b) => Number(b.createdAt || '0') - Number(a.createdAt || '0'))
-      }
-
-      setProducts(result)
-    } catch (e) {
-      console.error('Failed to load products', e)
-      setProducts([])
-    } finally {
-      setLoading(false)
+    if (activeCategory) {
+      filtered = filtered.filter(p => p.category.toLowerCase() === activeCategory.toLowerCase());
     }
-  }, [activeCategory, activeSort])
 
-  const handleCategoryClick = (key: string) => {
-    const next = new URLSearchParams(searchParams)
-    if (key === activeCategory) next.delete('category')
-    else next.set('category', key)
-    setSearchParams(next, { replace: true })
-  }
+    filtered = filtered.filter(p => p.price <= maxPrice);
 
-  const handleSortChange = (e: React.ChangeEvent<HTMLSelectElement>) => {
-    const next = new URLSearchParams(searchParams)
-    next.set('sort', e.target.value)
-    setSearchParams(next, { replace: true })
-  }
-
-  const removeTag = (type: 'category' | 'sort') => {
-    const next = new URLSearchParams(searchParams)
-    if (type === 'category') next.delete('category')
-    if (type === 'sort') next.delete('sort')
-    setSearchParams(next, { replace: true })
-  }
-
-  const addToCart = async (p: Product) => {
-    try {
-      const me = await blink.auth.me().catch(() => null)
-      const price = String(p.price ?? '0')
-      if (!me?.id) {
-        // guest cart in localStorage
-        const raw = localStorage.getItem('cartItems')
-        const items = raw ? JSON.parse(raw) : []
-        const idx = items.findIndex((it: any) => it.productId === p.id)
-        if (idx >= 0) items[idx].quantity += 1
-        else items.push({ productId: p.id, title: p.title, price, imageUrl: p.imageUrl, quantity: 1 })
-        localStorage.setItem('cartItems', JSON.stringify(items))
-        return
-      }
-
-      // user cart in DB
-      const carts = await blink.db.carts.list<{ id: string }>({ where: { userId: me.id }, limit: 1 })
-      const cartId = carts[0]?.id || `cart_${Date.now()}`
-      if (!carts[0]) {
-        await blink.db.carts.create({ id: cartId, userId: me.id, createdAt: String(Date.now()) })
-      }
-      const existing = await blink.db.cartItems.list<{ id: string; quantity: string }>({ where: { cartId, productId: p.id }, limit: 1 })
-      if (existing[0]) {
-        const qty = Number(existing[0].quantity || '0') + 1
-        await blink.db.cartItems.update(existing[0].id, { quantity: String(qty) })
-      } else {
-        await blink.db.cartItems.create({
-          id: `ci_${Date.now()}`,
-          cartId,
-          productId: p.id,
-          title: p.title,
-          price,
-          imageUrl: p.imageUrl || '',
-          quantity: '1'
-        })
-      }
-    } catch (e) {
-      console.error('Add to cart failed', e)
+    switch (sortOption) {
+      case 'price-asc': return [...filtered].sort((a, b) => a.price - b.price);
+      case 'price-desc': return [...filtered].sort((a, b) => b.price - a.price);
+      case 'name-asc': return [...filtered].sort((a, b) => a.name.localeCompare(b.name));
+      case 'name-desc': return [...filtered].sort((a, b) => b.name.localeCompare(a.name));
+      default: return filtered;
     }
+  }, [products, activeCategory, sortOption, maxPrice]);
+
+  const updateQuery = (key: string, value: string | null) => {
+    const params = new URLSearchParams(searchParams.toString());
+    if (value) {
+      params.set(key, value);
+    } else {
+      params.delete(key);
+    }
+    router.push(`${pathname}?${params.toString()}`);
+  };
+
+  const sortOptionsMap: { [key in SortOption]: string } = {
+    'default': 'Default',
+    'price-asc': 'Price: Low to High',
+    'price-desc': 'Price: High to Low',
+    'name-asc': 'Name: A-Z',
+    'name-desc': 'Name: Z-A',
   }
 
   return (
-    <div className="min-h-screen bg-white">
+    <div className="min-h-screen bg-gray-50">
       <Header />
-
-      <section className="container mx-auto px-4 py-8">
-        <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr] gap-8">
-          {/* Sidebar */}
-          <aside className="border rounded-lg p-4 h-fit sticky top-24">
-            <h3 className="font-bold mb-4">CATEGORIES</h3>
-            <ul className="space-y-2">
-              {categories.map(cat => (
-                <li key={cat.key}>
-                  <button
-                    onClick={() => handleCategoryClick(cat.key)}
-                    className={`w-full text-left px-3 py-2 rounded hover:bg-gray-100 ${activeCategory===cat.key ? 'bg-black text-white' : ''}`}
-                  >
-                    {cat.label}
-                  </button>
-                </li>
-              ))}
-            </ul>
-
-            <div className="mt-6">
-              <h3 className="font-bold mb-2">SORT BY</h3>
-              <select 
-                value={activeSort}
-                onChange={handleSortChange}
-                className="w-full border rounded px-3 py-2 text-sm"
-              >
-                {sortOptions.map(o => (
-                  <option key={o.key} value={o.key}>{o.label}</option>
-                ))}
-              </select>
+      <main>
+        <section className="bg-white border-b">
+            <div className="container mx-auto px-4 py-4">
+                <Breadcrumb>
+                    <BreadcrumbList>
+                        <BreadcrumbItem><BreadcrumbLink href="/">Home</BreadcrumbLink></BreadcrumbItem>
+                        <BreadcrumbSeparator />
+                        <BreadcrumbItem><BreadcrumbPage>Shop</BreadcrumbPage></BreadcrumbItem>
+                    </BreadcrumbList>
+                </Breadcrumb>
             </div>
-          </aside>
+        </section>
 
-          {/* Products area */}
-          <div>
-            {/* Active tags */}
-            <div className="flex flex-wrap items-center gap-2 mb-4 min-h-[40px]">
-              {activeCategory && (
-                <span className="inline-flex items-center gap-2 bg-gray-100 px-3 py-1 rounded-full text-sm">
-                  Category: {categories.find(c=>c.key===activeCategory)?.label}
-                  <button onClick={() => removeTag('category')} aria-label="Remove category"><X className="w-4 h-4"/></button>
-                </span>
-              )}
-              {activeSort && (
-                <span className="inline-flex items-center gap-2 bg-gray-100 px-3 py-1 rounded-full text-sm">
-                  Sort: {sortOptions.find(s=>s.key===activeSort)?.label}
-                  <button onClick={() => removeTag('sort')} aria-label="Remove sort"><X className="w-4 h-4"/></button>
-                </span>
-              )}
-            </div>
+        <div className="container mx-auto px-4 py-12">
+          <div className="grid grid-cols-1 lg:grid-cols-4 gap-8">
+            <aside className="lg:col-span-1 bg-white p-6 rounded-lg shadow-sm self-start">
+                <h2 className="text-xl font-bold mb-6 border-b pb-4">Categories</h2>
+                <ul className="space-y-3 text-gray-700">
+                    <li className={`cursor-pointer hover:text-red-600 transition-colors ${!activeCategory ? 'font-bold text-red-600' : ''}`} onClick={() => updateQuery('category', null)}>All</li>
+                    {categories.map(cat => (
+                        <li key={cat.name} className={`cursor-pointer hover:text-red-600 transition-colors flex justify-between items-center ${activeCategory === cat.name.toLowerCase() ? 'font-bold text-red-600' : ''}`} onClick={() => updateQuery('category', cat.name.toLowerCase())}>
+                            <span>{cat.name}</span>
+                            <span className="text-xs bg-gray-100 rounded-full px-2 py-0.5">{cat.count}</span>
+                        </li>
+                    ))}
+                </ul>
 
-            {loading ? (
-              <div className="py-20 text-center text-gray-500">Loading products...</div>
-            ) : products.length === 0 ? (
-              <div className="py-20 text-center text-gray-500">No products found.</div>
-            ) : (
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-6">
-                {products.map(p => (
-                  <div key={p.id} className="group bg-white rounded-lg overflow-hidden shadow-sm hover:shadow-xl transition-all duration-300">
-                    <div className="relative aspect-[3/4] bg-gray-100">
-                      {p.imageUrl && (
-                        <Link to={`/product/${p.id}`}>
-                          <img src={p.imageUrl} alt={p.title} className="w-full h-full object-cover group-hover:scale-110 transition-transform duration-500" />
-                        </Link>
-                      )}
-                      <div className="absolute bottom-4 left-1/2 -translate-x-1/2 flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                        <button className="w-10 h-10 bg-white rounded-full flex items-center justify-center shadow-lg hover:bg-gray-100 transition-colors">
-                          <Heart className="w-4 h-4" />
-                        </button>
-                        <button onClick={(e) => { e.stopPropagation(); e.preventDefault(); addToCart(p) }} className="w-10 h-10 bg-white rounded-full flex items-center justify-center shadow-lg hover:bg-gray-100 transition-colors">
-                          <ShoppingCart className="w-4 h-4" />
-                        </button>
+                <h2 className="text-xl font-bold mt-8 mb-6 border-b pb-4">Filter by Price</h2>
+                <div className="space-y-4">
+                    <Slider defaultValue={[maxPrice]} max={1000} step={10} onValueChange={(value: number[]) => updateQuery('price', value[0].toString())} />
+                    <div className="text-sm text-gray-600">Price: $0 - ${maxPrice}</div>
+                </div>
+            </aside>
+
+            <div className="lg:col-span-3">
+              <div className="flex justify-between items-center mb-6 bg-white p-4 rounded-lg shadow-sm">
+                  <p className="text-sm text-gray-600">Showing {filteredAndSortedProducts.length} of {products.length} results</p>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button variant="outline" className="flex items-center gap-2">
+                        <ListFilter className="w-4 h-4" />
+                        Sort by: {sortOptionsMap[sortOption]}
+                        <ChevronDown className="w-4 h-4" />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      {Object.entries(sortOptionsMap).map(([key, value]) => (
+                        <DropdownMenuItem key={key} onSelect={() => updateQuery('sort', key === 'default' ? null : key)}>
+                          {value}
+                        </DropdownMenuItem>
+                      ))}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-6">
+                {filteredAndSortedProducts.map(product => (
+                  <div key={product.id} className="group bg-white rounded-lg overflow-hidden shadow-sm hover:shadow-xl transition-all duration-300 flex flex-col">
+                    <Link href={`/products/${product.id}`} className="block">
+                      <div className="relative aspect-[3/4] overflow-hidden">
+                        {product.tag && (
+                          <Badge className={`absolute top-4 left-4 z-10 ${product.tag === 'New' ? 'bg-green-500' : 'bg-red-600'} text-white`}>{product.tag}</Badge>
+                        )}
+                        {/* Use the correct 'imageUrl' property here */}
+                        <Image src={product.imageUrl} alt={product.name} fill className="object-cover group-hover:scale-110 transition-transform duration-500" sizes="(max-width: 640px) 100vw, (max-width: 1024px) 50vw, 33vw" />
+                        <div className="absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors" />
                       </div>
+                    </Link>
+                    <div className="p-4 text-center flex flex-col flex-grow">
+                      <div className="flex justify-center items-center mb-2">
+                          {[...Array(5)].map((_, i) => <Star key={i} className="w-4 h-4 text-yellow-400 fill-current" />)}
+                      </div>
+                      <h3 className="font-medium mb-2 group-hover:text-red-600 transition-colors h-12 line-clamp-2">{product.name}</h3>
+                      <p className="font-bold text-lg mt-auto">${product.price.toFixed(2)}</p>
                     </div>
-                    <div className="p-4">
-                      <Link to={`/product/${p.id}`} className="block">
-                        <h3 className="font-medium mb-2 group-hover:text-primary transition-colors truncate" title={p.title}>{p.title}</h3>
-                      </Link>
-                      <p className="font-bold text-lg">${Number(p.price||'0').toFixed(2)}</p>
-                    </div>
+                     <div className="p-4 border-t opacity-0 group-hover:opacity-100 transition-opacity flex gap-2">
+                        <Button variant="outline" className="w-full" aria-label="Add to wishlist"><Heart className="w-4 h-4" /></Button>
+                        <Button className="w-full flex items-center gap-2 bg-black text-white hover:bg-gray-800" aria-label="Add to cart"><ShoppingCart className="w-4 h-4" /> Add to cart</Button>
+                      </div>
                   </div>
                 ))}
               </div>
-            )}
+            </div>
           </div>
         </div>
-      </section>
-
+      </main>
       <Footer />
     </div>
   )
+}
+
+export default function ShopPageWrapper() {
+    return (
+        <Suspense fallback={<div className="flex justify-center items-center min-h-screen">Loading...</div>}>
+            <ShopPageContent />
+        </Suspense>
+    )
 }
